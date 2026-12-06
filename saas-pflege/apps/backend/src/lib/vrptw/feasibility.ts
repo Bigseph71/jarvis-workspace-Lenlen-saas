@@ -236,10 +236,18 @@ function coordinate(value: unknown): number | null {
  * Optimierers (routes.visits_order). Fehlt sie, gilt die Terminfolge: eine
  * noch nicht optimierte Tour wird so gefahren, wie sie geplant wurde.
  *
- * Besuche, die in `order` fehlen, werden nach Termin ANGEHÄNGT statt
- * weggelassen. Ein nachträglich angelegter Besuch steht sonst in keiner
- * Prüfung, und gerade der ist der wahrscheinlichste Grund, warum eine Tour
- * plötzlich nicht mehr aufgeht.
+ * Besuche, die in `order` fehlen, werden geprüft statt weggelassen. Ein
+ * nachträglich angelegter Besuch steht sonst in keiner Prüfung, und gerade der
+ * ist der wahrscheinlichste Grund, warum eine Tour plötzlich nicht mehr
+ * aufgeht. Sie werden an ihrem TERMIN eingefügt, nicht hinten angehängt: das
+ * ist vor allem der Notfallbesuch, der nie in einer `visits_order` steht. Um
+ * 07:30 gefahren und ans Ende einer Tour bis 10:00 gesetzt, hätte er von dort
+ * aus um 07:30 erreicht werden müssen -- ein Verstoss von Stunden, den es nicht
+ * gibt, und eine Tour, die als "geht nicht auf" erscheint.
+ *
+ * Eingefügt wird vor dem ersten Besuch der Reihenfolge, dessen Termin SPÄTER
+ * liegt; gibt es keinen, ans Ende. Die Reihenfolge des Optimierers selbst wird
+ * dabei nicht umsortiert.
  *
  * Ohne Koordinaten lässt sich keine Fahrzeit rechnen. Diese Besuche fallen aus
  * der Prüfung heraus und werden GEZÄHLT (siehe uncheckedVisits) -- eine halb
@@ -265,7 +273,12 @@ export function assessTour(
     }
   }
   for (const visit of byTime) {
-    if (!placed.has(visit.id)) sequence.push(visit);
+    if (placed.has(visit.id)) continue;
+    const time = visit.scheduledAt.getTime();
+    const later = sequence.findIndex((other) => other.scheduledAt.getTime() > time);
+    if (later === -1) sequence.push(visit);
+    else sequence.splice(later, 0, visit);
+    placed.add(visit.id);
   }
 
   let unchecked = 0;
