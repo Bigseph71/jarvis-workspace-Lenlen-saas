@@ -258,16 +258,12 @@ export function prospectDataset(day: WeekDay, shiftMinutes: number): DemoDataset
     replacements: [],
     emergencies: [
       {
-        // APRÈS la tournée d'Aylin, et non tôt le matin : GET /routes compte
-        // les visites non liées de la fachkraft dans sa tournée, mais
-        // assessTour les place en fin de séquence au lieu de les insérer à
-        // leur heure. Une urgence à 07:30 y produirait un faux retard de
-        // 150 min, et la tournée passerait « Geht nicht auf ».
+        // Tôt le matin, déjà faite à l'heure de la démo.
         patient: "margot-krueger",
         performedBy: "aylin-kaya",
         dayOffset: DAY_OFFSET[day],
-        minute: at(H(11)),
-        reason: "Sturz, Angehörige rufen an – Kontrolle und Mobilisation",
+        minute: at(H(7, 30)),
+        reason: "Sturz in der Nacht, Angehörige rufen an – Kontrolle und Mobilisation",
       },
       {
         // Après la tournée de Tobias, encore à venir.
