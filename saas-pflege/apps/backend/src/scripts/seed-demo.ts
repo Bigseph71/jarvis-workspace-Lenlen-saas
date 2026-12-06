@@ -27,6 +27,12 @@
  *   pnpm seed:demo -- --apply --now=2026-08-12T10:00:00+02:00
  *   pnpm seed:demo -- --apply --password='...'
  *   pnpm seed:demo -- --apply --reset       # efface l'organisation de démo, puis recharge
+ *   pnpm seed:demo -- --apply --profile=prospect --now=2026-12-08T10:00:00+01:00
+ *
+ * --profile=prospect charge une autre organisation (demo/prospect-data.ts) :
+ * 3 fachkräfte, 8 patients, 10 visites le jour de --now, horaires décalés pour
+ * que la journée soit en cours à l'heure dite. Sans --week, la semaine visée
+ * est celle de --now.
  *
  * --now décale l'instant de référence qui décide quelles visites sont déjà
  * terminées, laquelle est en cours, lesquelles restent à venir. Utile pour
@@ -57,39 +63,33 @@ import { isWorkDay, sameQualification } from "../modules/visits/visit.rules.js";
 import { GPS_POLICY_VERSION } from "../modules/consent/consent.policy.js";
 import type { TenantContext, TenantTx } from "../lib/context.js";
 import {
-  ABSENCES,
-  CAREGIVERS,
-  EMERGENCY,
-  HOME_BASE,
-  PATIENTS,
-  REPLACEMENTS,
-  STAFF_USERS,
-  UNPLANNED_THIS_WEEK,
-  VEHICLES,
+  FULL_DATASET,
   type DemoCaregiver,
+  type DemoDataset,
   type DemoPatient,
 } from "./demo/demo-data.js";
+import { prospectDataset, prospectShiftFor } from "./demo/prospect-data.js";
 
 // ── Identité de l'organisation de démonstration ───────────────────────────
 
-const DEMO_ORG_NAME = "Demo Pflegedienst Heidelberg";
 const DEFAULT_PASSWORD = "DemoPflege2026!";
 
 /**
  * UUID v5 dérivé d'un slug : le même slug donne toujours le même identifiant.
  * C'est ce qui rend le script rejouable – sans cela, chaque exécution créerait
  * un second jeu de données à côté du premier.
+ *
+ * L'espace de noms du jeu précède le slug : deux profils chargés dans la même
+ * base forment deux organisations distinctes, jamais une seule mélangée.
  */
 function demoId(slug: string): string {
-  const digest = createHash("sha1").update(`len-len:demo:${slug}`).digest();
+  const digest = createHash("sha1").update(`len-len:demo:${dataset.idNamespace}${slug}`).digest();
   const bytes = Buffer.from(digest.subarray(0, 16));
   bytes[6] = (bytes[6]! & 0x0f) | 0x50; // version 5
   bytes[8] = (bytes[8]! & 0x3f) | 0x80; // variante RFC 4122
   const hex = bytes.toString("hex");
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
 }
-
-const ORG_ID = demoId("organization");
 
 /**
  * Aléa DÉTERMINISTE. Les pointages ont besoin de petites variations (personne
@@ -104,12 +104,15 @@ function jitter(seed: string, spread: number): number {
 
 // ── Options ───────────────────────────────────────────────────────────────
 
+type Profile = "full" | "prospect";
+
 interface Options {
   apply: boolean;
   reset: boolean;
   weekOf: Date;
   now: Date;
   password: string;
+  profile: Profile;
 }
 
 function parseArgs(argv: string[]): Options {
@@ -119,7 +122,9 @@ function parseArgs(argv: string[]): Options {
     weekOf: new Date(),
     now: new Date(),
     password: DEFAULT_PASSWORD,
+    profile: "full",
   };
+  let weekGiven = false;
 
   for (const arg of argv) {
     if (arg === "--apply") options.apply = true;
@@ -129,19 +134,65 @@ function parseArgs(argv: string[]): Options {
       const parsed = new Date(`${raw}T12:00:00.000Z`);
       if (Number.isNaN(parsed.getTime())) throw new Error(`--week attend une date YYYY-MM-DD, reçu "${raw}"`);
       options.weekOf = parsed;
+      weekGiven = true;
     } else if (arg.startsWith("--now=")) {
       const parsed = new Date(arg.slice("--now=".length));
       if (Number.isNaN(parsed.getTime())) throw new Error("--now attend un instant ISO 8601");
       options.now = parsed;
     } else if (arg.startsWith("--password=")) {
       options.password = arg.slice("--password=".length);
+    } else if (arg.startsWith("--profile=")) {
+      const raw = arg.slice("--profile=".length);
+      if (raw !== "full" && raw !== "prospect") throw new Error(`--profile attend full ou prospect, reçu "${raw}"`);
+      options.profile = raw;
     } else if (arg.startsWith("--")) {
       throw new Error(`Option inconnue : ${arg}`);
     }
   }
 
+  // Sans --week, la semaine est celle de --now. Préparer le dimanche soir une
+  // démonstration du lundi matin chargeait sinon la semaine écoulée.
+  if (!weekGiven) options.weekOf = options.now;
+
   return options;
 }
+
+/** Minutes écoulées depuis minuit, heure locale de l'application. */
+function localMinuteOf(instant: Date): number {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: APP_TIME_ZONE,
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(instant);
+  const get = (type: string): number => Number(parts.find((p) => p.type === type)?.value ?? "0");
+  return get("hour") * 60 + get("minute");
+}
+
+// ── Jeu chargé ────────────────────────────────────────────────────────────
+
+const options = parseArgs(process.argv.slice(2));
+
+/** Décalage des horaires du profil prospect (0 pour le jeu complet). */
+const prospectShift = options.profile === "prospect" ? prospectShiftFor(localMinuteOf(options.now)) : 0;
+
+const dataset: DemoDataset =
+  options.profile === "prospect" ? prospectDataset(weekdayCode(options.now), prospectShift) : FULL_DATASET;
+
+const {
+  absences: ABSENCES,
+  caregivers: CAREGIVERS,
+  emergencies: EMERGENCIES,
+  homeBase: HOME_BASE,
+  patients: PATIENTS,
+  replacements: REPLACEMENTS,
+  staffUsers: STAFF_USERS,
+  unplannedThisWeek: UNPLANNED_THIS_WEEK,
+  vehicles: VEHICLES,
+} = dataset;
+
+const DEMO_ORG_NAME = dataset.orgName;
+const ORG_ID = demoId("organization");
 
 // ── Dates ─────────────────────────────────────────────────────────────────
 
@@ -256,9 +307,14 @@ function requirePatient(slug: string): DemoPatient {
   return patient;
 }
 
-/** Durée d'une visite selon la qualification – une toilette n'est pas un soin. */
-function visitDurationMinutes(qualification: Qualification): number {
-  return qualification === Qualification.PFLEGEFACHKRAFT ? 40 : 30;
+/**
+ * Durée d'une visite : celle du patient si le jeu la fixe (c'est elle que la
+ * vérification de faisabilité lit), sinon selon la qualification – une
+ * toilette n'est pas un soin.
+ */
+function visitDurationMinutes(patient: DemoPatient, effective: DemoCaregiver): number {
+  if (patient.careMinutes !== undefined) return patient.careMinutes;
+  return effective.qualification === Qualification.PFLEGEFACHKRAFT ? 40 : 30;
 }
 
 /**
@@ -294,7 +350,7 @@ function buildWeek(monday: Date, weekOffset: number, now: Date): PlannedVisit[] 
       assigned,
       effective,
       scheduledAt,
-      status: deriveStatus(scheduledAt, effective, now, weekOffset),
+      status: deriveStatus(scheduledAt, patient, effective, now, weekOffset),
       isEmergency: false,
       emergencyReason: null,
       replacementMotive: replacement?.motive ?? null,
@@ -302,20 +358,22 @@ function buildWeek(monday: Date, weekOffset: number, now: Date): PlannedVisit[] 
   }
 
   if (isCurrent) {
-    const patient = requirePatient(EMERGENCY.patient);
-    const effective = requireCaregiver(EMERGENCY.performedBy);
-    const scheduledAt = slot(monday, EMERGENCY.dayOffset, EMERGENCY.minute);
-    visits.push({
-      id: demoId(`visit:emergency:${patient.slug}:${weekKey}`),
-      patient,
-      assigned: requireCaregiver(patient.assignedTo),
-      effective,
-      scheduledAt,
-      status: deriveStatus(scheduledAt, effective, now, weekOffset),
-      isEmergency: true,
-      emergencyReason: EMERGENCY.reason,
-      replacementMotive: null,
-    });
+    for (const emergency of EMERGENCIES) {
+      const patient = requirePatient(emergency.patient);
+      const effective = requireCaregiver(emergency.performedBy);
+      const scheduledAt = slot(monday, emergency.dayOffset, emergency.minute);
+      visits.push({
+        id: demoId(`visit:emergency:${patient.slug}:${weekKey}`),
+        patient,
+        assigned: requireCaregiver(patient.assignedTo),
+        effective,
+        scheduledAt,
+        status: deriveStatus(scheduledAt, patient, effective, now, weekOffset),
+        isEmergency: true,
+        emergencyReason: emergency.reason,
+        replacementMotive: null,
+      });
+    }
   }
 
   return visits.sort((a, b) => a.scheduledAt.getTime() - b.scheduledAt.getTime());
@@ -330,12 +388,13 @@ function buildWeek(monday: Date, weekOffset: number, now: Date): PlannedVisit[] 
  */
 function deriveStatus(
   scheduledAt: Date,
+  patient: DemoPatient,
   effective: DemoCaregiver,
   now: Date,
   weekOffset: number,
 ): VisitStatus {
   if (weekOffset < 0) return VisitStatus.COMPLETED;
-  const duration = visitDurationMinutes(effective.qualification) * MINUTE;
+  const duration = visitDurationMinutes(patient, effective) * MINUTE;
   if (scheduledAt.getTime() + duration <= now.getTime()) return VisitStatus.COMPLETED;
   if (scheduledAt.getTime() <= now.getTime()) return VisitStatus.IN_PROGRESS;
   return VisitStatus.PLANNED;
@@ -520,6 +579,7 @@ async function seed(options: Options, passwordHash: string): Promise<Report> {
             // 0.80 = centroïde de voie, pas un toit. Voir demo-data.ts.
             geocodingScore: geocoded ? 0.8 : null,
             geocodingStatus: patient.geocodingStatus,
+            ...(patient.careMinutes === undefined ? {} : { careMinutes: patient.careMinutes }),
             isActive: true,
           };
           const existing = await tx.patient.findUnique({ where: { id }, select: { id: true } });
@@ -748,7 +808,7 @@ function buildPointage(visit: PlannedVisit): Pointage {
 
   const arrivalDrift = Math.round(jitter(`${visit.id}:arrival`, 8)) * MINUTE;
   const arrival = new Date(visit.scheduledAt.getTime() + arrivalDrift);
-  const duration = visitDurationMinutes(visit.effective.qualification);
+  const duration = visitDurationMinutes(visit.patient, visit.effective);
   const durationDrift = Math.round(jitter(`${visit.id}:duration`, 6));
   const departure = new Date(arrival.getTime() + (duration + durationDrift) * MINUTE);
 
@@ -1015,15 +1075,25 @@ async function verify(weekOf: Date): Promise<Check[]> {
     detail: missing.map((p) => `${p.firstName} ${p.lastName}`).join(", ") || "aucun",
   });
 
-  // Règle 7 : au moins une adresse invalide, pour montrer le blocage VRPTW.
+  // Règle 7 : le jeu complet DOIT contenir une adresse invalide, pour montrer
+  // le blocage VRPTW ; le jeu prospect n'en doit contenir AUCUNE, pour que
+  // rien ne bloque pendant la séance.
   const invalid = await prisma.patient.count({
-    where: { organizationId: ORG_ID, geocodingStatus: GeocodingStatus.INVALID },
+    where: { organizationId: ORG_ID, geocodingStatus: { not: GeocodingStatus.VALID } },
   });
-  checks.push({
-    label: "Règle 7 — adresse invalide bloquant l'optimisation",
-    ok: invalid > 0,
-    detail: `${invalid} patient(s) en geocodingStatus INVALID`,
-  });
+  checks.push(
+    dataset.expectsInvalidAddress
+      ? {
+          label: "Règle 7 — adresse non géocodée bloquant l'optimisation",
+          ok: invalid > 0,
+          detail: `${invalid} patient(s) hors geocodingStatus VALID`,
+        }
+      : {
+          label: "Règle 7 — tous les patients géocodés",
+          ok: invalid === 0,
+          detail: invalid === 0 ? "aucun patient bloquant" : `${invalid} patient(s) hors VALID`,
+        },
+  );
 
   // Règle 6 : le véhicule le moins roulé prend la tournée la plus longue du
   // jour. Le contrôle vérifie aussi qu'aucune tournée n'affiche 0 km – une
@@ -1107,11 +1177,16 @@ function line(): void {
   console.log("─".repeat(78));
 }
 
-const options = parseArgs(process.argv.slice(2));
 const monday = startOfISOWeek(options.weekOf);
 
-console.log(`Base           : ${new URL(process.env.DATABASE_URL ?? "postgres://?").hostname}`);
+const dbUrl = new URL(process.env.DATABASE_URL ?? "postgres://?");
+console.log(`Base           : ${dbUrl.hostname} (${dbUrl.username || "?"})`);
+console.log(`Profil         : ${dataset.profile}`);
 console.log(`Organisation   : ${DEMO_ORG_NAME} (${ORG_ID})`);
+if (options.profile === "prospect") {
+  const sign = prospectShift >= 0 ? "+" : "−";
+  console.log(`Horaires       : décalés de ${sign}${Math.abs(prospectShift)} min (journée écrite pour une démo à 10:00)`);
+}
 console.log(`Semaine visée  : ${isoDay(monday)} → ${isoDay(new Date(monday.getTime() + 6 * DAY))}`);
 console.log(`Référence      : ${options.now.toISOString()} (${APP_TIME_ZONE})`);
 console.log(`Mode           : ${options.apply ? "ÉCRITURE" : "DRY-RUN (rien ne sera écrit)"}${options.reset ? " + RESET" : ""}`);
