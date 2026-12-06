@@ -37,8 +37,8 @@ function toursOf(dataset: DemoDataset): Map<string, TourStop[]> {
 /**
  * Ce que GET /routes calcule réellement pour chaque fachkraft : les visites
  * de la tournée dans leur ordre, PLUS ses visites non liées du jour – donc ses
- * urgences – que assessTour ajoute en fin de séquence. Ignorer ces dernières
- * a déjà donné un test vert et une tournée rouge en production.
+ * urgences – que assessTour insère à leur heure. Ignorer ces dernières a déjà
+ * donné un test vert et une tournée rouge en production.
  */
 function apiReports(dataset: DemoDataset): Map<string, FeasibilityReport> {
   const at = (minute: number): Date => new Date(Date.UTC(2026, 11, 8, 0, minute));
