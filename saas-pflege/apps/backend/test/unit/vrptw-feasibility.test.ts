@@ -302,6 +302,43 @@ describe("assessTour", () => {
     expect(report.violations.map((v) => v.visitId)).toContain("v-neu");
   });
 
+  it("setzt einen Notfall VOR der Tour an seinen Termin: die Tour bleibt fahrbar", () => {
+    // Notfallbesuche stehen nie in `visits_order`, GET /routes zaehlt sie aber
+    // zur Tour der Fachkraft. Ans Ende gehaengt, haette der Notfall um 07:30
+    // nach dem letzten Besuch um 09:45 erreicht werden muessen -- Stunden zu
+    // spaet, und die Tour erschiene als "geht nicht auf".
+    const visits = [
+      visit("v-1", "2026-09-08T09:00:00.000Z"),
+      visit("v-2", "2026-09-08T09:45:00.000Z"),
+      visit("notfall", "2026-09-08T07:30:00.000Z", {
+        patient: { firstName: "Not", lastName: "Fall", careMinutes: 30, ...BEI },
+      }),
+    ];
+
+    const report = assessTour(visits, ["v-1", "v-2"]);
+
+    expect(report.feasible).toBe(true);
+    expect(report.violations).toEqual([]);
+    expect(report.totalCareMinutes).toBe(90);
+  });
+
+  it("setzt einen Notfall MITTEN in der Tour an seinen Termin und meldet den zu engen Anschluss", () => {
+    // Die Einfuegung nach Termin darf nichts verdecken: was danach zu eng
+    // wird, ist ein echter Verstoss und nennt den Notfall als Vorgaenger.
+    const visits = [
+      visit("v-1", "2026-09-08T09:00:00.000Z"),
+      visit("v-2", "2026-09-08T10:10:00.000Z"),
+      visit("notfall", "2026-09-08T09:40:00.000Z", {
+        patient: { firstName: "Not", lastName: "Fall", careMinutes: 30, ...BEI },
+      }),
+    ];
+
+    const report = assessTour(visits, ["v-1", "v-2"]);
+
+    // Notfall endet 10:10, dann noch die Fahrt zurueck zu v-2 (10:10).
+    expect(report.violations.map((v) => [v.visitId, v.previousVisitId])).toEqual([["v-2", "notfall"]]);
+  });
+
   it("zaehlt Besuche ohne Koordinaten, statt sie zu verschweigen", () => {
     // Eine halb geprueefte Tour ist keine geprueefte Tour. Ohne diese Zahl
     // liefe ein nicht geokodierter Patient als "geht auf" durch.
