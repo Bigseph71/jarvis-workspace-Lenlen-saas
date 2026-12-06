@@ -176,6 +176,11 @@ export interface DemoPatient {
   visitDay: WeekDay;
   /** Heure locale de la visite, en minutes depuis minuit. */
   visitMinute: number;
+  /**
+   * Durée de soin habituelle (`patients.care_minutes`). Absente, la base garde
+   * sa valeur par défaut et le chargeur déduit la durée de la qualification.
+   */
+  careMinutes?: number;
 }
 
 const H = (hour: number, minute = 0): number => hour * 60 + minute;
@@ -486,13 +491,22 @@ export const REPLACEMENTS: readonly DemoReplacement[] = [
 
 // ── Visite d'urgence (règle 2) ────────────────────────────────────────────
 
-export const EMERGENCY = {
+export interface DemoEmergency {
+  patient: string;
+  performedBy: string;
+  /** Décalage en jours depuis le lundi de la semaine visée. */
+  dayOffset: number;
+  minute: number;
+  reason: string;
+}
+
+export const EMERGENCY: DemoEmergency = {
   patient: "elisabeth-hoffmann",
   performedBy: "sofia-richter",
   dayOffset: 2, // mercredi
   minute: H(17),
   reason: "Sturz in der Wohnung – Kontrolle der Wundversorgung",
-} as const;
+};
 
 // ── Véhicules (règle 6) ───────────────────────────────────────────────────
 
@@ -548,3 +562,50 @@ export const HOME_BASE = {
   latitude: 49.4074,
   longitude: 8.6845,
 } as const;
+
+// ── Jeu complet ───────────────────────────────────────────────────────────
+
+/**
+ * Un jeu de démonstration complet, tel que le chargeur le consomme.
+ *
+ * Le chargeur ne connaît que ce type : un second jeu (prospect-data.ts) se
+ * branche sans toucher à la logique de tournées ni aux contrôles de règles.
+ */
+export interface DemoDataset {
+  /** Nom passé à --profile. */
+  profile: string;
+  orgName: string;
+  /**
+   * Préfixe des slugs avant dérivation des UUID. Vide pour le jeu complet –
+   * le changer déplacerait tous les identifiants déjà chargés et le script
+   * créerait un second jeu au lieu de mettre à jour le premier.
+   */
+  idNamespace: string;
+  caregivers: readonly DemoCaregiver[];
+  staffUsers: readonly DemoUser[];
+  patients: readonly DemoPatient[];
+  unplannedThisWeek: readonly string[];
+  absences: readonly DemoAbsence[];
+  replacements: readonly DemoReplacement[];
+  emergencies: readonly DemoEmergency[];
+  vehicles: readonly DemoVehicle[];
+  homeBase: { address: string; latitude: number; longitude: number };
+  /** Le jeu doit contenir une adresse INVALID (règle 7) ; contrôlé après chargement. */
+  expectsInvalidAddress: boolean;
+}
+
+export const FULL_DATASET: DemoDataset = {
+  profile: "full",
+  orgName: "Demo Pflegedienst Heidelberg",
+  idNamespace: "",
+  caregivers: CAREGIVERS,
+  staffUsers: STAFF_USERS,
+  patients: PATIENTS,
+  unplannedThisWeek: UNPLANNED_THIS_WEEK,
+  absences: ABSENCES,
+  replacements: REPLACEMENTS,
+  emergencies: [EMERGENCY],
+  vehicles: VEHICLES,
+  homeBase: HOME_BASE,
+  expectsInvalidAddress: true,
+};
